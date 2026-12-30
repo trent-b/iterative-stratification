@@ -29,7 +29,7 @@ from sklearn.model_selection._split import _BaseKFold, _RepeatedSplits, \
     BaseShuffleSplit, _validate_shuffle_split
 
 
-def IterativeStratification(labels, r, random_state):
+def IterativeStratification(labels, r, random_state, exact_sizes=False):
     """This function implements the Iterative Stratification algorithm described
     in the following paper:
     Sechidis K., Tsoumakas G., Vlahavas I. (2011) On the Stratification of
@@ -37,6 +37,10 @@ def IterativeStratification(labels, r, random_state):
     (eds) Machine Learning and Knowledge Discovery in Databases. ECML PKDD
     2011. Lecture Notes in Computer Science, vol 6913. Springer, Berlin,
     Heidelberg.
+
+    If exact_sizes is True, a subset that has reached its desired number of
+    examples gets no more examples (not in original algorithm). This requires
+    r * n_samples to be whole numbers that add up to n_samples.
     """
 
     n_samples = labels.shape[0]
@@ -87,7 +91,10 @@ def IterativeStratification(labels, r, random_state):
             # Find the subset(s) with the largest number of desired examples
             # for this label, breaking ties by considering the largest number
             # of desired examples, breaking further ties randomly
-            label_folds = c_folds_labels[:, label_idx]
+            label_folds = c_folds_labels[:, label_idx].ravel()
+            if exact_sizes:
+                # 0.5 instead of 0 because of floating point errors in c_folds
+                label_folds = np.where(c_folds > 0.5, label_folds, -np.inf)
             fold_idx = np.where(label_folds == label_folds.max())[0]
             
             if fold_idx.shape[0] > 1:
@@ -321,6 +328,8 @@ class MultilabelStratifiedShuffleSplit(BaseShuffleSplit):
     -----
     Train and test sizes may be slightly different from desired due to the
     preference of stratification over perfectly sized folds.
+    If the requested train and test sizes do not add up to the whole dataset,
+    the remaining samples are left out of both sets, and the sizes are exact.
     """
 
     def __init__(self, n_splits=10, *, test_size="default", train_size=None,
@@ -346,18 +355,26 @@ class MultilabelStratifiedShuffleSplit(BaseShuffleSplit):
         rng = check_random_state(self.random_state)
         y_orig = y.copy()
 
-        r = np.array([n_train, n_test]) / (n_train + n_test)
+        sizes = [n_train, n_test]
+        n_unused = n_samples - n_train - n_test
+        if n_unused > 0:
+            # Stratify the samples that belong to neither set into a third fold
+            sizes.append(n_unused)
+        r = np.array(sizes) / n_samples
 
         for _ in range(self.n_splits):
             indices = np.arange(n_samples)
             rng.shuffle(indices)
             y = y_orig[indices]
 
-            test_folds = IterativeStratification(labels=y, r=r, random_state=rng)
+            # Without exact sizes, the third fold could take in most of the
+            # samples if there are many rare labels
+            test_folds = IterativeStratification(labels=y, r=r, random_state=rng,
+                                                 exact_sizes=n_unused > 0)
 
-            test_idx = test_folds[np.argsort(indices)] == 1
-            test = np.where(test_idx)[0]
-            train = np.where(~test_idx)[0]
+            test_folds = test_folds[np.argsort(indices)]
+            train = np.where(test_folds == 0)[0]
+            test = np.where(test_folds == 1)[0]
 
             yield train, test
 
